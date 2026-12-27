@@ -685,7 +685,9 @@ def run_browser_crawler(
             "pages": page_records,
         }
     if not evidence:
-        raise CrawlerToolError("AgentCore Browser returned no extractable evidence")
+        details = "; ".join(str(page.get("error") or page.get("status") or "")[:180]
+                            for page in page_records if isinstance(page, dict))[:420]
+        raise CrawlerToolError(f"AgentCore Browser returned no extractable evidence. {details}")
     return evidence, trace
 
 

@@ -1,4 +1,4 @@
-import { chromium, type Page } from "playwright-core";
+import { chromium, type Page, type Response } from "playwright-core";
 
 type BrowserSource = {
   publisher: string;
@@ -94,8 +94,11 @@ async function main(): Promise<void> {
   const page = pages[0] ?? (await context.newPage());
   const evidence: Array<Record<string, unknown>> = [];
   const pageRecords: Array<Record<string, unknown>> = [];
+  const deadline = Date.now() + 190_000;
+  const navigationTimeout = () => Math.max(1, Math.min(22_000, deadline - Date.now()));
   try {
     for (const source of input.sources) {
+      if (Date.now() >= deadline) break;
       const sourceHostname = new URL(source.url).hostname;
       const authHeaders = source.authHeaders ?? {};
       const routeHandler = async (route: import("playwright-core").Route) => {
@@ -116,21 +119,26 @@ async function main(): Promise<void> {
       try {
         const response = await page.goto(source.url, {
           waitUntil: "domcontentloaded",
-          timeout: 45_000,
+          timeout: navigationTimeout(),
         });
-        await page.waitForTimeout(source.renderWaitMs ?? 1_800);
-        let links = await candidateLinks(page, source.url, source.maxItems ?? 3);
+        if (!response?.ok()) {
+          pageRecords.push({ url: source.url, status: response?.status() ?? null });
+          continue;
+        }
+        await page.waitForTimeout(Math.min(source.renderWaitMs ?? 1_800, 3_000));
+        let links = await candidateLinks(page, source.url, Math.min(source.maxItems ?? 3, 4));
         if (!links.length) links = [{ title: await page.title(), url: page.url() }];
         for (const candidate of links) {
-          let detailResponse = response;
+          if (Date.now() >= deadline) break;
+          let detailResponse: Response | null = response;
           if (candidate.url !== page.url()) {
             detailResponse = await page
               .goto(candidate.url, {
                 waitUntil: "domcontentloaded",
-                timeout: 45_000,
+                timeout: navigationTimeout(),
               })
               .catch(() => null);
-            if (!detailResponse) continue;
+            if (!detailResponse?.ok()) continue;
             await page.waitForTimeout(900);
           }
           const body = await bodyText(page);
@@ -142,7 +150,7 @@ async function main(): Promise<void> {
               "meta[name='date']",
               "meta[name='publish-date']",
               "meta[itemprop='datePublished']",
-            ])) || now().slice(0, 10);
+            ])) || "";
           const item = {
             publisher: source.publisher,
             title: title.slice(0, 500),
@@ -150,7 +158,7 @@ async function main(): Promise<void> {
             publishedAt,
             retrievedAt: now(),
             sourceType: source.sourceType,
-            excerpt: body.slice(0, 3_000),
+            excerpt: body.slice(0, 12_000),
             data: {
               httpStatus: detailResponse?.status() ?? null,
               rendered: true,
@@ -166,6 +174,11 @@ async function main(): Promise<void> {
           });
           if (evidence.length >= 10) break;
         }
+      } catch (error) {
+        pageRecords.push({
+          url: source.url,
+          error: (error instanceof Error ? error.message : String(error)).slice(0, 350),
+        });
       } finally {
         await page.unroute("**/*", routeHandler);
       }

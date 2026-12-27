@@ -3,7 +3,8 @@ import json
 import re
 from datetime import datetime, timezone
 
-POLICY = "2026-10-16-reader-value-v2"
+POLICY = "2026-12-27-reader-value-v5"
+FIELD_LIMIT = 1800
 AUDIENCES = {
     "ai": "AI researchers and engineering leads choosing models, evaluations, and deployment approaches",
     "agent": "Agent engineers assessing execution, interoperability, reliability, security, and operating cost",
@@ -13,7 +14,7 @@ AUDIENCES = {
 }
 
 
-def bilingual(value, name, limit=1800):
+def bilingual(value, name, limit=FIELD_LIMIT):
     if not isinstance(value, dict) or set(value) != {"en", "zh"}:
         raise ValueError(f"{name} needs English and Chinese text")
     if any(not isinstance(v, str) or not v.strip() or len(v) > limit for v in value.values()):
@@ -43,12 +44,13 @@ def usable_evidence(item):
 
 def evidence_brief(evidence):
     return [{"id": i, "publisher": e["publisher"], "title": e["title"], "url": e["url"],
-             "date": e["publishedAt"], "excerpt": e["excerpt"][:5000], "data": e.get("data", {})}
+             "date": e["publishedAt"], "excerpt": e["excerpt"][:12_000],
+             "data": {key: value for key, value in e.get("data", {}).items() if key != "originalExcerpt"}}
             for i, e in enumerate(evidence, 1)]
 
 
-def validate_plan(plan, evidence, catalog):
-    if plan.get("action") not in {"new", "update", "hold"}:
+def validate_plan(plan, evidence, catalog, *, category=None):
+    if not isinstance(plan, dict) or plan.get("action") not in {"new", "update", "hold"}:
         raise ValueError("Invalid editorial action")
     bilingual(plan.get("reason"), "reason")
     if plan["action"] == "hold":
@@ -58,11 +60,13 @@ def validate_plan(plan, evidence, catalog):
     ids = plan.get("evidenceIds")
     if (not isinstance(ids, list)
             or any(type(i) is not int or not 1 <= i <= len(evidence) for i in ids)
-            or len(set(ids)) < 2):
-        raise ValueError("Topic must identify at least two actual evidence records")
+            or not ids or len(set(ids)) != len(ids)):
+        raise ValueError("Topic must identify distinct, valid evidence records")
     target = plan.get("targetArticleId")
     if plan["action"] == "update":
-        if type(target) is not int or target not in {a["id"] for a in catalog}:
+        if type(target) is not int or not any(
+            a["id"] == target and (category is None or a.get("category") == category) for a in catalog
+        ):
             raise ValueError("Update target must be an existing published article")
     elif target is not None:
         raise ValueError("A new topic cannot silently replace an existing article")
@@ -74,10 +78,10 @@ def validate_plan(plan, evidence, catalog):
 
 
 def commission_topic(category, evidence, catalog, feedback, call):
-    if len(evidence) < 2:
+    if not evidence:
         return {"action":"hold", "policy":POLICY, "reason":{
-            "en":"Fewer than two substantive evidence records are available; collect stronger evidence before commissioning research.",
-            "zh":"目前不足两条实质性证据，先补充可靠材料，再进入选题审核。"}}
+            "en":"No evidence is available for topic review.",
+            "zh":"目前没有可供选题审核的证据。"}}
     context = {"now": datetime.now(timezone.utc).isoformat(),
                "category": category, "readers": AUDIENCES[category],
                "evidence": evidence_brief(evidence), "publishedCoverage": catalog,
@@ -99,25 +103,44 @@ existing question (retain its URL and relevant history); hold if neither is just
 For update, name the actual published target and precisely what new evidence changes.
 Cover the full category: finance need not always discuss AI capex; commerce need not always
 discuss Agent monetization. Never force unrelated sources into one argument.
-Every prose field must have faithful English and Chinese versions. Return JSON:
+List the evidence IDs that directly support the question. One substantive primary
+source may anchor a narrowly scoped question for review, when it actually supports
+the proposed contribution. Limit the deliverable to what the evidence demonstrates.
+For an official announcement or case study, attribute the reported facts to its
+authors and distinguish supported observations from unknown implementation details.
+Explain the resulting decision or practical implication without promising benchmarks,
+implementation instructions, or outcomes that would require additional investigation.
+Use other supplied material only when relevant. Hold if you only have a listing,
+headline, or excerpt that cannot support the proposed analysis. In that case
+include up to six followUpEvidenceIds for exact supplied records whose full
+documents may resolve the gap. Do not provide new links or invent evidence.
+Every prose field must have faithful English and Chinese versions. Keep each
+language under 1200 characters per field, including outline and reason. Return JSON:
 {"action":"new|update|hold","targetArticleId":null,"relatedArticleIds":[1],
 "question":{"en":"","zh":""},"audience":{"en":"","zh":""},
 "decision":{"en":"","zh":""},"whyNow":{"en":"","zh":""},
 "contribution":{"en":"","zh":""},"outline":{"en":"","zh":""},
 "evidenceIds":[1,2],"reason":{"en":"","zh":""}}.
-For hold only action, targetArticleId:null, relatedArticleIds:[], and reason are required.
+For hold return action, targetArticleId:null, relatedArticleIds:[], reason, and
+optionally followUpEvidenceIds, a list of integer IDs from the supplied evidence.
 """
-    plan = call(instructions + "\n" + json.dumps(context, ensure_ascii=False), max_tokens=3500)
+    request = instructions + "\n" + json.dumps(context, ensure_ascii=False)
+    plan = None
     try:
-        validate_plan(plan, evidence, catalog)
+        plan = call(request, max_tokens=3500)
+        validate_plan(plan, evidence, catalog, category=category)
     except (ValueError, TypeError) as error:
-        return {"action":"hold","policy":POLICY,"proposedPlan":plan,"validationError":str(error),
-                "reason":{"en":"The assignment lacks valid supporting evidence or a valid published target: "+str(error),
-                          "zh":"选题缺少足够且有效的支撑证据，或未正确关联已发布原文，暂缓生成。"}}
-    if plan["action"] == "update":
-        target = next(a for a in catalog if a["id"] == plan["targetArticleId"])
-        if target.get("category") != category:
-            raise ValueError("A revision must retain the original article category")
+        try:
+            plan = call(request + "\nCorrect the previous response format. Keep the same"
+                        " editorial decision when supported by the evidence. Validation problem: "
+                        + str(error)[:250] + "\nPrevious response: "
+                        + json.dumps(plan, ensure_ascii=False)[:12000],
+                        max_tokens=3500)
+            validate_plan(plan, evidence, catalog, category=category)
+        except (ValueError, TypeError) as retry_error:
+            return {"action": "hold", "policy": POLICY, "validationError": str(retry_error)[:300],
+                    "reason": {"en": "The topic response failed validation twice.",
+                               "zh": "选题结果两次未通过格式校验。"}}
     if plan["action"] == "hold":
         return {**plan, "policy": POLICY}
     def assess(assignment):
@@ -125,30 +148,50 @@ For hold only action, targetArticleId:null, relatedArticleIds:[], and reason are
 evidence and published coverage. Reject generic framing, repetition disguised as novelty,
 unsupported timeliness, an unspecified reader decision, or an update without material evidence.
 Do not reward quantity, fluent prose, or a prestigious source. A claim of reader value is not proof.
+Check the specific evidence referenced and reject unsupported conclusions.
+Review the deliverable of the proposed assignment. Missing facts that the plan
+clearly recognizes and excludes are scope limits. Return issues only for defects
+that prevent the current assignment from answering its question. Optional links,
+speculative follow-on experiments, and final publication requirements are outside
+this decision. Keep a substantive, appropriately bounded assignment eligible for
+drafting. Give 90 or above only when all four criteria are met and no blocking
+defect remains. An approved assignment still goes through article review.
+Keep each language of the reason under 1200 characters.
 Return {"approved":bool,"score":0-100,"focused":bool,"useful":bool,"supported":bool,
 "incremental":bool,"issues":["specific problems"],"reason":{"en":"","zh":""}}.
 """ + json.dumps({"plan": assignment, "context": context}, ensure_ascii=False), max_tokens=2200)
     def accepted(review):
-        bilingual(review.get("reason"), "review reason")
         return (review.get("approved") is True and review.get("score", 0) >= 90
                 and all(review.get(k) is True for k in ("focused", "useful", "supported", "incremental"))
                 and review.get("issues") == [])
-    review = assess(plan)
+    def review_assignment(assignment):
+        for _ in range(2):
+            try:
+                review = assess(assignment)
+                if not isinstance(review, dict) or type(review.get("score")) not in {int, float}:
+                    raise ValueError("Invalid review score")
+                bilingual(review.get("reason"), "review reason")
+                return review
+            except (ValueError, TypeError):
+                continue
+        return {"approved": False, "score": 0, "issues": ["Invalid review output"],
+                "reason": {"en": "Topic review failed validation twice.",
+                           "zh": "选题审核结果两次未通过格式校验。"}}
+
+    review = review_assignment(plan)
     initial = None
     if not accepted(review):
         initial = {"plan":plan,"review":review}
-        corrected = call(instructions + """
+        try:
+            corrected = call(instructions + """
 Revise the assignment ONCE to resolve these specific review defects. Use only supplied
-evidence. Define comparison denominators, decision criteria, experiment units and boundaries
-where relevant. Do not invent missing measurements. Choose hold if the defects need evidence
-that is not supplied. Return the same plan JSON shape.
+evidence. Narrow the question and proposed conclusion around the verified material.
+Where implementation, comparisons or measurements remain unknown, remove those
+promises from the outline. Choose hold when the remaining evidence cannot answer
+a substantive question. Return the same plan JSON shape.
 """ + json.dumps({"context":context,"previousAssignment":plan,"requiredCorrections":review},
                  ensure_ascii=False), max_tokens=3500)
-        try:
-            validate_plan(corrected,evidence,catalog)
-            if corrected["action"]=="update" and next(
-                    a for a in catalog if a["id"]==corrected["targetArticleId"])["category"] != category:
-                raise ValueError("A revision must retain its category")
+            validate_plan(corrected, evidence, catalog, category=category)
         except (ValueError, TypeError):
             corrected = {"action":"hold","reason":{
                 "en":"The revised assignment still lacks valid supporting evidence or a valid update target.",
@@ -156,7 +199,7 @@ that is not supplied. Return the same plan JSON shape.
         if corrected["action"]=="hold":
             return {**corrected,"policy":POLICY,"initialAssignment":initial}
         plan = corrected
-        review = assess(plan)
+        review = review_assignment(plan)
     if not accepted(review):
         reason = {"en":f"Assignment held: review score {review.get('score',0)}/100 or unresolved review issues. "+review["reason"]["en"],
                   "zh":f"选题暂缓：审核得分 {review.get('score',0)}/100 或仍有未解决问题。"+review["reason"]["zh"]}

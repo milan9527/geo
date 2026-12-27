@@ -17,6 +17,7 @@ os.environ.setdefault("AWS_DEFAULT_REGION", "us-east-1")
 with patch("boto3.client", return_value=Mock()):
     runtime = importlib.import_module("app")
 from publication import content_identity
+import evidence_followup
 
 
 def response(**values):
@@ -102,6 +103,45 @@ class RuntimePublicationTests(unittest.TestCase):
         self.store.save_draft.assert_not_called()
         self.store.commit_publication.assert_not_called()
 
+    def test_topic_hold_retries_with_archived_full_text_before_drafting(self):
+        hold = {"action": "hold", "followUpEvidenceIds": [1],
+                "reason": {"en": "Need the primary text", "zh": "需要原文"}}
+        expanded = [{**self.evidence[0], "excerpt": "Full original release " * 70}, *self.evidence[1:]]
+        with patch.multiple(runtime, AUTO_PUBLISH_RESEARCH=True, publication_store=self.store), \
+             patch.object(runtime, "execute_sql", side_effect=self.sql), \
+             patch.object(runtime, "commission_research", side_effect=[hold, hold]) as commission, \
+             patch.object(runtime, "expand_evidence", return_value=(expanded, {"expanded": 1})), \
+             patch.object(runtime, "archive_research_evidence") as archive, \
+             patch.object(runtime, "generate_deep_research") as generate:
+            result = runtime.persist_research_output(
+                crawler={"id": 1, "name": "Research"}, job_id=1,
+                profile={"category": "agent", "topic": "Tools", "sources": [{}]},
+                evidence=self.evidence, fetch_errors=[], force_analysis=False, tool_trace={})
+        self.assertEqual(result["status"], "skipped")
+        self.assertTrue(result["toolTrace"]["evidenceFollowUp"]["reviewRetried"])
+        self.assertEqual(commission.call_args.args[1], expanded)
+        archive.assert_called_once_with(7, expanded, replace=True)
+        generate.assert_not_called()
+        self.store.save_draft.assert_not_called()
+        self.store.commit_publication.assert_not_called()
+
+    def test_followup_respects_robots_and_registered_origins(self):
+        items = [{**self.evidence[0], "url": "https://source-0.example/report"},
+                 {**self.evidence[0], "url": "https://source-0.example/private/report"},
+                 {**self.evidence[0], "url": "https://other.example/leak"}]
+        article = "<html><body><nav>Menu</nav><article><p>" + "Primary details " * 70 + "</p></article></body></html>"
+        source = {**self.evidence[0], "accessModel": "open", "respectRobots": True}
+        with patch.object(evidence_followup, "_read", side_effect=[
+            "User-agent: *\nDisallow: /private/", article
+        ]) as read, patch.object(evidence_followup.time, "sleep"):
+            expanded, trace = evidence_followup.expand_evidence(items, [source], [1, 2, 3], "TestBot")
+        self.assertEqual(trace["expanded"], 1)
+        self.assertTrue(expanded[0]["data"]["fullTextFetched"])
+        self.assertNotIn("Menu", expanded[0]["excerpt"])
+        self.assertEqual(expanded[1:], items[1:])
+        self.assertEqual([call.args[1] for call in read.call_args_list],
+                         ["https://source-0.example/robots.txt", "https://source-0.example/report"])
+
     def test_verified_label_alone_does_not_bypass_quality_gate(self):
         self.audit["score"] = 89
         result, notify = self.persist()
@@ -135,6 +175,18 @@ class RuntimePublicationTests(unittest.TestCase):
             "output": {"message": {"content": [{"text": json.dumps(payload)}]}}, "usage": {},
         }):
             self.assertEqual(runtime.verify_research_output(self.output, self.evidence)["status"], "needs_review")
+
+    def test_draft_audit_and_revision_can_all_read_the_archived_footnote(self):
+        footnote = "The historical denominator excludes point-of-sale orders."
+        evidence = [{**self.evidence[0], "excerpt": "Primary report narrative. " * 275 + footnote}]
+        profile = {"category": "commerce", "topic": "Payment share", "editorialPlan": {}}
+        response = {"output": {"message": {"content": [{"text": json.dumps(self.audit)}]}}, "usage": {}}
+        with patch.object(runtime.bedrock, "converse", return_value=response) as model:
+            runtime.verify_research_output(self.output, evidence)
+            runtime.revise_research_output(profile, self.output, evidence, self.audit)
+        for call in model.call_args_list:
+            self.assertIn(footnote, call.kwargs["messages"][0]["content"][0]["text"])
+        self.assertIn(footnote, runtime.editorial.evidence_brief(evidence)[0]["excerpt"])
 
     def test_unchanged_evidence_rechecks_pending_article_without_generating_another(self):
         def previous_sql(statement, parameters=None, **kwargs):

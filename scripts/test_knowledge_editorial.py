@@ -29,6 +29,23 @@ def graph(article):
 
 
 class EditorialTests(unittest.TestCase):
+    def test_overlong_plan_retries_and_one_primary_source_still_gets_independent_review(self):
+        plan = {key: bi() for key in (
+            "question", "audience", "decision", "whyNow", "contribution", "outline", "reason"
+        )}
+        plan.update(action="new", targetArticleId=None, evidenceIds=[1], relatedArticleIds=[])
+        evidence = [{"publisher": "source", "title": "Primary report", "url": "https://example.com/report",
+                     "publishedAt": "2026-12-27", "excerpt": "Reported results " * 20}]
+        review = {"approved": True, "score": 95, "focused": True, "useful": True,
+                  "supported": True, "incremental": True, "issues": [], "reason": bi()}
+        call = Mock(side_effect=[{**plan, "outline": bi("x" * 1801)}, plan, review])
+        result = editorial.commission_topic("finance", evidence, [], [], call)
+        self.assertEqual(result["action"], "new")
+        self.assertEqual(result["evidenceIds"], [1])
+        self.assertEqual(result["review"], review)
+        self.assertIn("Invalid outline", call.call_args_list[1].args[0])
+        self.assertEqual(call.call_count, 3)
+
     def test_insufficient_evidence_holds_without_a_model_call(self):
         call=Mock()
         result=editorial.commission_topic("finance",[],[],[],call)
@@ -51,6 +68,20 @@ class EditorialTests(unittest.TestCase):
         for field, bad in [("quote",bi("An invented sentence absent from the source")),("citations",[2])]:
             changed=deepcopy(value["document"]);changed["edges"][0][field]=bad
             with self.assertRaises(ValueError): knowledge.validate_document(article,changed)
+
+    def test_invalid_optional_relationship_requires_independent_guide_review(self):
+        article = {"title": "标题", "dek": "说明", "summary": "摘要", "keywords": "[]",
+                   "body_json": json.dumps([{"paragraphs": ["正文事实与论证说明来源，并给出边界条件[S1]"]}]),
+                   "sources": [{"title": "source"}]}
+        value = graph(article)
+        bad = deepcopy(value["document"])
+        bad["edges"][0]["quote"] = bi("Invented quotation")
+        call = Mock(side_effect=[deepcopy(bad), deepcopy(bad), value["review"]])
+        result = knowledge.create_document(article, call)
+        self.assertEqual(result["document"]["edges"], [])
+        self.assertTrue(result["document"]["nodes"])
+        self.assertTrue(result["review"]["approved"])
+        self.assertIn("Independently verify", call.call_args.args[0])
 
     def test_high_score_cannot_override_reader_value_failure(self):
         call=Mock(return_value={"approved":True,"score":99,"focused":True,"decisionUseful":False,

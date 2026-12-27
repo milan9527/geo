@@ -200,9 +200,18 @@ Do not repair a missing source by inventing evidence. Quotes must remain exact a
                         max_tokens=5000)
         review = check(document)
         review["initialReview"] = initial_review
-    if not (review.get("approved") is True and review.get("score", 0) >= 90
-            and review.get("supported") is True and review.get("faithful") is True
-            and review.get("issues") == []):
+    if not approved(review) and isinstance(document, dict) and (document.get("nodes") or document.get("edges")):
+        graph_review = review
+        # Relationships are optional. Keep the guide and only retain concepts that
+        # pass validation and independent review without unsupported relationships.
+        document = {**document, "edges": []}
+        try:
+            validate_document(article, document)
+        except (ValueError, KeyError, TypeError):
+            document = {**document, "nodes": []}
+        review = check(document)
+        review["graphReview"] = graph_review
+    if not approved(review):
         raise ValueError("Knowledge review failed: " + json.dumps(review, ensure_ascii=False))
     review["evidenceProvenance"] = [
         {**{key:e.get(key) for key in ("citation","archiveId","retrievedAt","afterArticleRevision","archiveAvailable")},
