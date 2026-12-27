@@ -49,10 +49,19 @@ def render_home(articles: list[dict], categories: list[dict], base_url: str) -> 
     summary = hero["summary"] if hero else "基于可追溯证据，持续研究 AI、Agent、云计算、电商媒体与金融市场。"
     hero_details = ""
     hero_visual = ""
-    selected = ""
+    latest_strip = ""
+    latest_section = ""
     if hero:
+        latest_strip = f"""
+<div class="signal-strip"><div class="signal-strip-inner">
+  <span class="signal-strip-label">最新发布</span>
+  <a class="signal-strip-content" href="{article_path(hero)}" data-link>
+    <b>{text(hero['title'])}</b>
+  </a>
+  <time class="signal-strip-time" datetime="{text(hero['published_at'])}">{text(str(hero['published_at'])[:10])}</time>
+</div></div>"""
         hero_details = f"""
-<a class="hero-cta" href="{article_path(hero)}" data-link>阅读首席研究 <svg><use href="#icon-arrow"></use></svg></a>
+<a class="hero-cta" href="{article_path(hero)}" data-link>阅读最新研究 <svg><use href="#icon-arrow"></use></svg></a>
 <div class="hero-meta"><span>由 <b>{text(hero['author'])}</b> 撰写</span><i></i>
   <time datetime="{text(hero['published_at'])}">{text(str(hero['published_at'])[:10])}</time></div>"""
         hero_visual = f"""
@@ -64,11 +73,10 @@ def render_home(articles: list[dict], categories: list[dict], base_url: str) -> 
   <i class="signal-dot a"></i><i class="signal-dot b"></i><i class="signal-dot c"></i>
 </div></div>"""
         side_stories = "".join(story_card(item, style="compact") for item in remaining[:2])
-        selected = f"""
-<section class="section"><div class="section-heading"><div>
-  <p class="section-eyebrow">EDITOR'S SELECTION</p><h2>值得关注的核心判断</h2>
-  <p>从复杂信号中提炼影响技术决策与商业价值的变量。</p>
-</div></div><div class="featured-grid">{story_card(hero, style='large')}
+        latest_section = f"""
+<section class="section" id="latest-research" aria-labelledby="latest-research-title">
+<div class="section-heading"><div><h2 id="latest-research-title">最新分析</h2></div></div>
+<div class="featured-grid">{story_card(hero, style='large')}
   <div class="side-stories">{side_stories}</div></div></section>"""
     case_section = (
         f"""<section class="section engineering-cases" aria-labelledby="engineering-cases-title">
@@ -85,31 +93,31 @@ def render_home(articles: list[dict], categories: list[dict], base_url: str) -> 
 <svg><use href="#icon-arrow"></use></svg></span></a>"""
         for index, category in enumerate(categories, 1)
     )
-    latest = "".join(story_card(item) for item in remaining[2:])
-    latest_section = (
+    older_stories = "".join(story_card(item) for item in remaining[2:])
+    more_section = (
         f"""<section class="section"><div class="section-heading"><div>
-<p class="section-eyebrow">LATEST RESEARCH</p><h2>最新分析</h2>
-<p>持续追踪最新发布、行业变化与可操作的研究框架；更多文章可按研究领域浏览。</p>
-</div></div><div class="latest-grid">{latest}</div></section>""" if latest else ""
+<h2>更多研究</h2>
+</div></div><div class="latest-grid">{older_stories}</div></section>""" if older_stories else ""
     )
     empty = '<section class="section"><p class="empty-state">暂无已发布研究。</p></section>' if not articles else ""
-    main_html = f"""
+    main_html = f"""{latest_strip}
 <section class="home-hero"><div class="hero-inner"><div class="hero-copy">
   <p class="hero-eyebrow">INDEPENDENT TECHNOLOGY INTELLIGENCE</p>
   <h1>理解 AI 时代的<br /><em>关键变量</em></h1>
   <p class="hero-summary">{text(summary)}</p>{hero_details}
 </div>{hero_visual}</div></section>
+{latest_section}
 {case_section}
 <section class="section home-subscribe"><div class="reader-follow">
 <h2>订阅后续研究</h2><p>通过 RSS 获取新文章，持续追踪技术变化与工程实践。</p>
 <a href="/feed.xml" type="application/rss+xml">订阅 RSS 更新</a>
 </div></section>
-{selected}{empty}
+{empty}
 <section class="category-band"><div class="category-band-inner"><div class="section-heading"><div>
   <p class="section-eyebrow">RESEARCH COVERAGE</p><h2>五个研究领域，一套证据标准</h2>
   <p>覆盖技术基础设施、产业采用与资本市场的完整传导链。</p>
 </div></div><div class="category-list">{category_cards}</div></div></section>
-{latest_section}
+{more_section}
 <section class="section"><div class="method-grid"><div class="method-intro">
   <p class="section-eyebrow">WHY APERTURE</p><h2>为人类判断，也为机器理解</h2>
   <p>每篇研究都提供完整分析、结构化声明和可追溯来源，便于读者核实事实与判断。</p>

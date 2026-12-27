@@ -1733,9 +1733,9 @@ class ApiHandler(BaseHTTPRequestHandler):
                 WHERE a.status = 'published'
                   AND (a.slug IN (%s, %s) OR a.id IN (
                     SELECT id FROM articles WHERE status='published'
-                    ORDER BY featured DESC,published_at DESC,id DESC LIMIT 30
+                    ORDER BY published_at DESC,id DESC LIMIT 30
                   ))
-                ORDER BY a.featured DESC, a.published_at DESC, a.id DESC
+                ORDER BY a.published_at DESC, a.id DESC
                 """,
                 CASE_STUDY_SLUGS,
             ).fetchall()
@@ -1755,7 +1755,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                 title=HOME_TITLE, description=HOME_DESCRIPTION,
                 canonical_path="/", main_html=main_html, schemas=schemas,
             ),
-            extra_headers={"Cache-Control": "public, max-age=60, s-maxage=300"},
+            extra_headers={"Cache-Control": "public, max-age=0, s-maxage=300, must-revalidate"},
         )
 
     def _article_page(self, slug: str) -> None:
@@ -2012,7 +2012,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                 main_html=main_html,
                 schemas=[schema],
             ),
-            extra_headers={"Cache-Control": "public, max-age=60, s-maxage=300"},
+            extra_headers={"Cache-Control": "public, max-age=0, s-maxage=300, must-revalidate"},
         )
 
     def _methodology_page(self) -> None:

@@ -41,8 +41,9 @@ class PublicCatalogTests(unittest.TestCase):
                 conn.execute("""INSERT INTO articles(category_id,slug,title,dek,summary,author,author_role,
                     read_minutes,published_at,updated_at,status,featured,hero_style,authority_score,keywords,body_json)
                     VALUES(1,%s,%s,'Evidence summary','Findings','Editor','Researcher',5,
-                    '2026-09-25','2026-09-25',%s,%s,'evidence',95,'[]',%s)""",
-                    (f"article-{i}", f"Evidence subject {i}", "draft" if i == 64 else "published",
+                    %s,'2026-09-25',%s,%s,'evidence',95,'[]',%s)""",
+                    (f"article-{i}", f"Evidence subject {i}", "2026-12-27" if i >= 63 else "2026-09-25",
+                     "draft" if i == 64 else "published",
                      i % 2 == 0, json.dumps([{"heading": "Evidence", "paragraphs": ["Original evidence " * 3000]}])))
         with patch("backend.database.init_db"):
             cls.app = importlib.import_module("backend.app")
@@ -97,7 +98,9 @@ class PublicCatalogTests(unittest.TestCase):
     def test_home_keeps_old_case_studies_visible_without_exposing_drafts(self):
         # Both rows fall outside the ordinary newest/featured 30. Only the
         # published case may be included by the extra selection predicate.
-        with patch.object(self.app, "CASE_STUDY_SLUGS", ("article-1", "article-64")):
+        case_slugs = ("article-1", "article-64")
+        with patch.object(self.app, "CASE_STUDY_SLUGS", case_slugs), \
+             patch("backend.homepage.CASE_STUDY_SLUGS", case_slugs):
             status, markup = self.call("_home_page")
         page = Page()
         page.feed(markup)
@@ -105,6 +108,8 @@ class PublicCatalogTests(unittest.TestCase):
         self.assertIn("/article/article-1", page.article_paths)
         self.assertNotIn("/article/article-64", page.article_paths)
         self.assertEqual(len(page.article_paths), 31)
+        self.assertIn('class="signal-strip-content" href="/article/article-63"', markup)
+        self.assertLess(markup.index('id="latest-research"'), markup.index('id="engineering-cases-title"'))
         self.assertLess(max(self.sizes), 400000)
 
     def test_pagination_has_no_missing_or_duplicate_rows_and_respects_filters(self):
