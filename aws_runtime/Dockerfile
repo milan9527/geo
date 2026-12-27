@@ -22,6 +22,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY aws_runtime/app.py .
 COPY aws_runtime/crawler_tools.py .
 COPY aws_runtime/evidence_followup.py .
+COPY aws_runtime/web_search.py .
 COPY aws_runtime/publication.py editorial_policy.py ./
 COPY backend/bilingual.py ./
 COPY backend/editorial.py backend/knowledge.py ./

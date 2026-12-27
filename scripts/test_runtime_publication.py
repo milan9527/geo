@@ -18,6 +18,7 @@ with patch("boto3.client", return_value=Mock()):
     runtime = importlib.import_module("app")
 from publication import content_identity
 import evidence_followup
+import web_search
 
 
 def response(**values):
@@ -141,6 +142,52 @@ class RuntimePublicationTests(unittest.TestCase):
         self.assertEqual(expanded[1:], items[1:])
         self.assertEqual([call.args[1] for call in read.call_args_list],
                          ["https://source-0.example/robots.txt", "https://source-0.example/report"])
+
+    def test_direct_search_archives_ranked_excerpts_and_rejects_local_or_internal_results(self):
+        hit = {"title": "Retail checkout report", "text": "A checkout flow uses the new fields. " * 10}
+        client = Mock()
+        client.invoke_web_search.return_value = {"results": [
+            {**hit, "url": "https://shop.example.com/release"},
+            {**hit, "url": "https://shop.example.com/release#methods"},
+            {**hit, "url": "https://example.org/archive"},
+            {**hit, "url": "http://127.0.0.1/"},
+            {**hit, "url": "https://shop.example.com/short", "text": "Listing title"},
+        ]}
+        evidence, trace = web_search.collect_web_evidence(
+            client, "commerce-feed-miner",
+            [{"publisher": "Official store", "url": "https://shop.example.com/feed"}],
+            excluded_hosts=("example.org",),
+        )
+        client.invoke_web_search.assert_called_once()
+        self.assertEqual(client.invoke_web_search.call_args.kwargs["webSearchId"], "web-search.v1")
+        self.assertEqual(client.invoke_web_search.call_args.kwargs["maxResults"], 6)
+        self.assertEqual([item["url"] for item in evidence], ["https://shop.example.com/release"])
+        self.assertEqual(evidence[0]["publisher"], "Official store")
+        self.assertTrue(evidence[0]["data"]["indexedExcerpt"])
+        self.assertEqual(trace["documents"], 1)
+
+    def test_search_extends_crawler_evidence_and_failure_keeps_existing_results(self):
+        original = {**self.evidence[0], "excerpt": "Original report and evidence. " * 20}
+        duplicate = {**original, "url": original["url"] + "?utm_source=search", "title": "Same page"}
+        new = {**self.evidence[1], "excerpt": "Indexed result from a different publisher. " * 10}
+        profile = {"sourceRegistry": {}, "sources": [], "paidSources": []}
+        crawler = {"slug": "render-scout", "kind": "Browser Tool"}
+        search_trace = {"provider": "AgentCore Web Search", "status": "completed"}
+        with patch.multiple(runtime, WEB_SEARCH_ENABLED=True), \
+             patch.object(runtime, "load_source_profile", return_value=profile), \
+             patch.object(runtime, "run_browser_crawler", return_value=([original], {"provider": "Browser"})) as browser, \
+             patch.object(runtime, "collect_web_evidence", side_effect=[
+                 ([duplicate, new], search_trace), TimeoutError("Search timed out")
+             ]):
+            _, evidence, errors, trace = runtime.collect_evidence(crawler, {"allowPayment": False})
+            self.assertEqual([e["url"] for e in evidence], [original["url"], new["url"]])
+            self.assertEqual(errors, [])
+            self.assertEqual(trace["webSearch"]["addedDocuments"], 1)
+            _, evidence, errors, trace = runtime.collect_evidence(crawler, {"allowPayment": False})
+            self.assertEqual([e["url"] for e in evidence], [original["url"]])
+            self.assertEqual(trace["webSearch"]["status"], "failed")
+            self.assertIn("Search timed out", errors[0])
+            self.assertEqual(browser.call_count, 2)
 
     def test_verified_label_alone_does_not_bypass_quality_gate(self):
         self.audit["score"] = 89

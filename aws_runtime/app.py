@@ -31,6 +31,7 @@ except ImportError:
     from backend import editorial, knowledge
 from publication import PublicationStore, content_identity, quality_gate, review_and_publish
 from evidence_followup import expand_evidence
+from web_search import collect_web_evidence
 from crawler_tools import (
     build_codex_request,
     codex_request,
@@ -47,6 +48,7 @@ AURORA_SECRET_ARN = os.environ["AURORA_SECRET_ARN"]
 AURORA_DATABASE = os.environ.get("AURORA_DATABASE", "geo")
 BROWSER_ID = os.environ.get("AGENTCORE_BROWSER_ID", "")
 CODE_INTERPRETER_ID = os.environ.get("AGENTCORE_CODE_INTERPRETER_ID", "")
+WEB_SEARCH_ENABLED = os.environ.get("RESEARCH_WEB_SEARCH", "false").lower() in {"1", "true", "yes"}
 AUTO_PUBLISH_RESEARCH = os.environ.get(
     "RESEARCH_AUTO_PUBLISH", "false"
 ).lower() in {"1", "true", "yes"}
@@ -83,6 +85,9 @@ lambda_client = boto3.client("lambda", region_name=REGION)
 cloudwatch = boto3.client("cloudwatch", region_name=REGION,
                          config=Config(connect_timeout=3, read_timeout=4,
                                        retries={"total_max_attempts": 2, "mode": "standard"}))
+web_search = boto3.client("bedrock-agentcore", region_name=REGION,
+                          config=Config(connect_timeout=4, read_timeout=15,
+                                        retries={"total_max_attempts": 1, "mode": "standard"}))
 runtime_app = BedrockAgentCoreApp()
 background_tasks: set[asyncio.Task[Any]] = set()
 EVIDENCE_DATA_MAX_BYTES = 40_000
@@ -1104,7 +1109,33 @@ def collect_evidence(
     if payment_traces:
         trace["payments"] = payment_traces
     trace["sourceRegistry"] = profile["sourceRegistry"]
-    return profile, normalize_evidence(evidence), errors, trace
+    normalized = normalize_evidence(evidence)
+    if WEB_SEARCH_ENABLED:
+        try:
+            excluded_hosts = tuple(filter(None, (
+                urlsplit(os.environ.get("GEO_PUBLIC_BASE_URL", "")).hostname,
+                urlsplit(CRAWLER_CONTACT_URL).hostname,
+                "aperture.zhangwangshu.com",
+            )))
+            search_items, search_trace = collect_web_evidence(
+                web_search, slug, profile["sources"], excluded_hosts=excluded_hosts,
+            )
+            known = {canonical_source_url(item["url"]) for item in normalized}
+            additions = []
+            for item in normalize_evidence(search_items):
+                key = canonical_source_url(item["url"])
+                if key not in known:
+                    known.add(key)
+                    additions.append(item)
+            normalized.extend(additions)
+            trace["webSearch"] = {**search_trace, "addedDocuments": len(additions)}
+            if additions and not tool_traces and not payment_traces:
+                trace.update(provider=search_trace["provider"], documents=len(additions))
+        except Exception as error:
+            message = f"{type(error).__name__}: {str(error)[:240]}"
+            trace["webSearch"] = {"provider": "AgentCore Web Search", "status": "failed", "error": message}
+            errors.append(f"AgentCore Web Search: {message}")
+    return profile, normalized, errors, trace
 
 
 def ensure_research_schema() -> None:
@@ -2872,6 +2903,7 @@ def invoke(payload: dict[str, Any]) -> dict[str, Any]:
             "tools": {
                 "browserId": BROWSER_ID,
                 "codeInterpreterId": CODE_INTERPRETER_ID,
+                "webSearch": WEB_SEARCH_ENABLED,
             },
             "timestamp": now(),
         }

@@ -88,6 +88,12 @@
       ]
     },
     {
+      "Sid": "AgentCoreDirectWebSearch",
+      "Effect": "Allow",
+      "Action": "bedrock-agentcore:InvokeWebSearch",
+      "Resource": "arn:aws:bedrock-agentcore:us-east-1:aws:tool/web-search.v1"
+    },
+    {
       "Sid": "AgentCorePaymentsBuyer",
       "Effect": "Allow",
       "Action": [

@@ -112,6 +112,16 @@ set +a
 
 These commands change schedules and provision/update notification or log-processing resources. Do not rerun schedule provisioning as a routine release step: it applies the script's default schedules.
 
+The six default crawler jobs each run once per day, at 00:10, 04:10, 08:10, 12:10, 16:10 and 20:10 UTC. To apply this spacing to existing schedules while retaining their delivery settings and synchronizing the admin display, load the AWS environment and run:
+
+```bash
+PYTHONPATH=. .venv/bin/python scripts/provision_eventbridge.py --spread-daily
+```
+
+Add `--start-tomorrow` when today's jobs have already started and the new time slots should take effect on the next UTC day.
+
+Use `./scripts/deploy_agent_runtime.sh --web-search` to add direct AgentCore Web Search to each research job. The runtime role needs `bedrock-agentcore:InvokeWebSearch` on the AWS managed `tool/web-search.v1` in its region. Each job makes one search with up to six results. Public result excerpts are archived alongside the existing crawler evidence and go through the same editorial checks. Search failures are recorded and the job can continue with evidence from its existing sources.
+
 To run the local Web processes against the configured AWS database, use `./scripts/start_aws.sh`. This is connected to the cloud environment and is not an isolated test sandbox.
 
 ## Bilingual rollout and permanent URLs

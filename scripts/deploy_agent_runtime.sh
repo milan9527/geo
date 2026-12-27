@@ -5,10 +5,13 @@ PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$PROJECT_DIR"
 
 DEPLOY_AUTO_PUBLISH=""
+DEPLOY_WEB_SEARCH=""
 for option in "$@"; do
   case "$option" in
     --auto-publish) DEPLOY_AUTO_PUBLISH="true" ;;
     --no-auto-publish) DEPLOY_AUTO_PUBLISH="false" ;;
+    --web-search) DEPLOY_WEB_SEARCH="true" ;;
+    --no-web-search) DEPLOY_WEB_SEARCH="false" ;;
     *) echo "Unknown option: $option" >&2; exit 2 ;;
   esac
 done
@@ -111,6 +114,7 @@ jq \
   --arg bedrockModelId "${BEDROCK_MODEL_ID:?BEDROCK_MODEL_ID is required}" \
   --arg bedrockCodexModel "${BEDROCK_CODEX_MODEL:-openai.gpt-6-astra}" \
   --arg autoPublish "$DEPLOY_AUTO_PUBLISH" \
+  --arg webSearch "$DEPLOY_WEB_SEARCH" \
   '{
     agentRuntimeId: $runtimeId,
     agentRuntimeArtifact: {
@@ -129,6 +133,10 @@ jq \
           RESEARCH_AUTO_PUBLISH: (
             if $autoPublish != "" then $autoPublish
             else (.environmentVariables.RESEARCH_AUTO_PUBLISH // "false") end
+          ),
+          RESEARCH_WEB_SEARCH: (
+            if $webSearch != "" then $webSearch
+            else (.environmentVariables.RESEARCH_WEB_SEARCH // "false") end
           ),
           RESEARCH_ARTICLE_UPDATE_WINDOW_HOURS: "336",
           RESEARCH_ARTICLE_SOURCE_OVERLAP_THRESHOLD: "0.35"

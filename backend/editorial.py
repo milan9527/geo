@@ -114,6 +114,8 @@ Use other supplied material only when relevant. Hold if you only have a listing,
 headline, or excerpt that cannot support the proposed analysis. In that case
 include up to six followUpEvidenceIds for exact supplied records whose full
 documents may resolve the gap. Do not provide new links or invent evidence.
+Treat AgentCore Web Search results as excerpts from their linked publishers. Use only
+claims explicitly supported by their text and distinguish excerpts from full-page review.
 Every prose field must have faithful English and Chinese versions. Keep each
 language under 1200 characters per field, including outline and reason. Return JSON:
 {"action":"new|update|hold","targetArticleId":null,"relatedArticleIds":[1],
